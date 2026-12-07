@@ -38,6 +38,7 @@ const HELP = [
 	'',
 	'/a — add an expense. Amount and description in any order:',
 	'   <code>/a tea 250</code>  ·  <code>/a 250 tea</code>  ·  <code>/a</code>',
+	'   You paid by default; someone else: <code>/a tea 250 @ali</code>',
 	'/l — expenses logged this month, newest first',
 	'/e — edit one of your recent expenses',
 	'/s — this month per person: paid, share, net (<code>/s all</code> for everything)',
@@ -87,8 +88,13 @@ async function handleMessage(msg, platform) {
 /* --------------------------------------------------------------- /a  add */
 
 function startAdd(chatId, from, user, args, platform, replyTo) {
-	const { amount, desc } = parseAmountAndDesc(args);
-	return advanceAdd(chatId, from, user, { cmd: 'a', amount, desc, payerId: null }, platform, replyTo);
+	// Sender paid unless an "@name" says otherwise. Cut it out first so it never
+	// ends up in the amount or description.
+	const at = String(args || '').match(/(?:^|\s)@(\S+)/);
+	const rest = at ? String(args).replace(at[0], ' ') : args;
+	const { amount, desc } = parseAmountAndDesc(rest);
+	const draft = { cmd: 'a', amount, desc, payerId: user.uid, payerName: at?.[1] || null };
+	return advanceAdd(chatId, from, user, draft, platform, replyTo);
 }
 
 /** Ask for whatever is still missing, in order, then move on to the buttons. */
@@ -101,7 +107,30 @@ async function advanceAdd(chatId, from, user, draft, platform, replyTo) {
 		draft.step = 'desc';
 		return prompt(chatId, from, draft, platform, `${esc(fmt(draft.amount))} — what was it for?`, replyTo);
 	}
-	return askPayer(chatId, from, user, draft, platform, 'a');
+	if (draft.payerName) {
+		const id = await matchPayer(user, draft.payerName);
+		if (id == null) {
+			return askPayer(chatId, from, user, draft, platform, 'a',
+				`Couldn't find @${esc(draft.payerName)} — who paid?`);
+		}
+		draft.payerId = id;
+	}
+	return askSplit(chatId, from, user, draft, platform, 'a');
+}
+
+/**
+ * "@ali" → the one company member whose first name, full name (no spaces),
+ * login, or login before the "@" equals it. null when none or ambiguous.
+ * Company-scoped via companyMembers, so it can never pick another org's user.
+ */
+async function matchPayer(user, name) {
+	const t = name.toLowerCase();
+	const hits = (await companyMembers(user.companyId)).filter((m) => {
+		const n = String(m.name || '').toLowerCase();
+		const login = String(m.login || '').toLowerCase();
+		return [n.replace(/\s+/g, ''), n.split(/\s+/)[0], login, login.split('@')[0]].includes(t);
+	});
+	return hits.length === 1 ? hits[0].id : null;
 }
 
 /**
@@ -120,7 +149,7 @@ async function prompt(chatId, from, draft, platform, text, replyTo) {
 	return setDraft(platform, chatId, from.id, draft);
 }
 
-async function askPayer(chatId, from, user, draft, platform, prefix) {
+async function askPayer(chatId, from, user, draft, platform, prefix, question = 'Who paid?') {
 	const members = await payerChoices(user);
 	draft.step = prefix === 'a' ? 'payer' : 'epayer';
 	// Remember exactly who was offered: a tap carrying any other id is refused.
@@ -129,7 +158,7 @@ async function askPayer(chatId, from, user, draft, platform, prefix) {
 		members.map((m) => ({ text: m.label, callback_data: `${prefix}:p:${m.id}` })),
 		2
 	);
-	draft.msgId = await showStep(chatId, draft, `${summaryLine(draft)}\n\n<b>Who paid?</b>`, rows);
+	draft.msgId = await showStep(chatId, draft, `${summaryLine(draft)}\n\n<b>${question}</b>`, rows);
 	return setDraft(platform, chatId, from.id, draft);
 }
 

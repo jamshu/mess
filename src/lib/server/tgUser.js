@@ -46,7 +46,7 @@ export async function telegramIdOf(uid) {
 export async function companyMembers(companyId) {
 	return adminExecute('res.users', 'search_read', [
 		[['company_id', '=', companyId], ['x_studio_org_status', '=', 'approved']]
-	], { fields: ['name'], order: 'name asc' });
+	], { fields: ['name', 'login'], order: 'name asc' });
 }
 
 /** Expense groups for a company. Default group first, then alphabetical. */
