@@ -545,10 +545,10 @@ async function showBalance(chatId, user) {
 	const mine = !me
 		? ''
 		: me.net > 0.005
-			? `\n\nYou are up <b>${esc(fmt(me.net))}</b>.`
+			? `\n\nനിങ്ങൾക്ക് <b>${esc(fmt(me.net))}</b> കിട്ടാനുണ്ട്.`
 			: me.net < -0.005
-				? `\n\nYou owe <b>${esc(fmt(Math.abs(me.net)))}</b>.`
-				: '\n\nYou are settled up.';
+				? `\n\nനിങ്ങൾ <b>${esc(fmt(Math.abs(me.net)))}</b> കൊടുക്കാനുണ്ട്.`
+				: '\n\nകണക്ക് തീർന്നു.';
 
 	return sendMessage(chatId, `<b>Balances</b>\n<pre>${esc(lines.join('\n'))}</pre>${mine}`);
 }
