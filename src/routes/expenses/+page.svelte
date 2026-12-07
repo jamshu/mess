@@ -6,6 +6,7 @@
 	import { odooClient } from '$lib/odoo.js';
 	import { toast } from '$lib/toast.js';
 	import { fmt } from '$lib/money.js';
+	import { splitShares, parseSplit, SPLIT_FIELDS } from '$lib/balance.js';
 	import { thisMonth, expenseDomain, workbook, sheet, downloadExcel } from '$lib/report.js';
 	import { matchesExpense } from '$lib/search.js';
 	import Skeleton from '$lib/components/Skeleton.svelte';
@@ -53,7 +54,7 @@
 	async function load() {
 		expenses = await odooClient.searchRecords(
 			expenseDomain(month, includedMe, $user?.uid),
-			['x_name', 'x_studio_amount', 'x_studio_category', 'x_studio_date', 'x_studio_payer_id', 'x_studio_participant_ids', 'create_uid'],
+			['x_name', 'x_studio_amount', 'x_studio_category', 'x_studio_date', 'x_studio_payer_id', 'x_studio_participant_ids', 'create_uid', ...SPLIT_FIELDS],
 			'expenses',
 			{ order: 'x_studio_date desc, id desc' }
 		);
@@ -62,6 +63,12 @@
 	// Search narrows the working set — list, summary and export all read `shown`.
 	let shown = $derived(expenses.filter((ex) => matchesExpense(ex, q, nameOf)));
 
+	// What one expense costs a given person: weighted when the expense opts in,
+	// an equal split otherwise. Summary, xlsx and the row badge all go through
+	// this so they can never disagree about the same expense.
+	const shareOf = (ex, uid) =>
+		splitShares(ex.x_studio_amount, ex.x_studio_participant_ids || [], parseSplit(ex)).get(uid) || 0;
+
 	// Summary over the filtered set: total spent, my share, count.
 	let summary = $derived.by(() => {
 		let total = 0, myShare = 0, myPaid = 0;
@@ -69,7 +76,7 @@
 			const amt = Number(ex.x_studio_amount) || 0;
 			total += amt;
 			const parts = ex.x_studio_participant_ids || [];
-			if ($user && parts.includes($user.uid) && parts.length) myShare += amt / parts.length;
+			if ($user) myShare += shareOf(ex, $user.uid);
 			if ($user && ex.x_studio_payer_id?.[0] === $user.uid) myPaid += amt;
 		}
 		return { total, myShare, myPaid, count: shown.length };
@@ -86,7 +93,7 @@
 		const rows = shown.map((ex) => {
 			const amt = Number(ex.x_studio_amount) || 0;
 			const parts = ex.x_studio_participant_ids || [];
-			const mine = $user && parts.includes($user.uid) && parts.length ? amt / parts.length : 0;
+			const mine = $user ? shareOf(ex, $user.uid) : 0;
 			return [ex.x_studio_date, ex.x_name, ex.x_studio_category || '', ex.x_studio_payer_id?.[1] || '', amt, parts.length, parts.map(nameOf).join(', '), mine];
 		});
 		const totals = [null, null, null, 'Total', summary.total, null, null, summary.myShare];
@@ -155,19 +162,25 @@
 {:else}
 	{#each shown as ex, i (ex.id)}
 		{@const n = (ex.x_studio_participant_ids || []).length}
+		{@const weighted = !!ex.x_studio_is_percentage_wise}
+		{@const mine = $user ? shareOf(ex, $user.uid) : 0}
 		{@const owner = ex.create_uid?.[0] === $user?.uid}
 		<div class="exp-wrap fade-in" style="--fade-delay:{i * 0.03}s">
 		<a href="{base}/expense/{ex.id}" class="card card--interactive exp-card">
 			<div class="exp-main">
 				<div class="exp-title">{ex.x_name}</div>
 				<div class="exp-meta">
-					{ex.x_studio_payer_id?.[1] || 'Someone'} paid · Split {n}
+					{ex.x_studio_payer_id?.[1] || 'Someone'} paid · Split {n}{#if weighted} · weighted{/if}
 					{#if ex.x_studio_category}· <span class="chip chip--accent">{ex.x_studio_category}</span>{/if}
 				</div>
 			</div>
 			<div class="exp-right">
 				<div class="exp-amount">{fmt(ex.x_studio_amount)}</div>
-				{#if n}<div class="exp-share">{fmt(ex.x_studio_amount / n)}/head</div>{/if}
+				{#if weighted}
+					{#if mine}<div class="exp-share">{fmt(mine)} you</div>{/if}
+				{:else if n}
+					<div class="exp-share">{fmt(ex.x_studio_amount / n)}/head</div>
+				{/if}
 			</div>
 		</a>
 		{#if owner}

@@ -29,9 +29,27 @@ not_found_handling = "single-page-application"
 # blank screen (200, no console 404).
 run_worker_first = ["/api/*", "/_app/env.js"]
 
+# Short-lived Telegram state: in-flight /a and /e drafts, update_id dedupe and
+# one-time account-link codes. Everything in here is disposable and TTL'd — the
+# durable half of the link (telegram id -> user) lives on res.users in Odoo.
+# Create with: wrangler kv namespace create TG_KV
+[[kv_namespaces]]
+binding = "TG_KV"
+id = "7d4227144ff24386a1c8c91aa244db6f"
+
+# Non-secret runtime config, read via $env/dynamic/public. These are public by
+# definition (the bot's @name and this deployment's own origin), so they live
+# here rather than as secrets: version-controlled, and reapplied on every deploy
+# instead of being a step someone has to remember.
+[vars]
+PUBLIC_APP_URL = "https://mess.deedapp.net"
+PUBLIC_TELEGRAM_BOT_USERNAME = "FlatMessBot"
+
 [observability]
 enabled = true
 
 # Secrets are NOT set here — use `wrangler secret put <NAME>` (or the dashboard).
 # Required: ODOO_URL, ODOO_DB, ODOO_USERNAME, ODOO_API_KEY, ODOO_MODEL
 # Optional: VAPID_SUBJECT, VAPID_PRIVATE_KEY, PUBLIC_VAPID_PUBLIC_KEY
+# Telegram (optional): TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET
+# Plus vars PUBLIC_TELEGRAM_BOT_USERNAME, PUBLIC_APP_URL

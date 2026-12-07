@@ -158,7 +158,16 @@ async function main() {
 		{ name: 'x_studio_date', ttype: 'date' },
 		{ name: 'x_studio_payer_id', ttype: 'many2one', relation: 'res.users' },
 		{ name: 'x_studio_participant_ids', ttype: 'many2many', relation: 'res.users' },
-		{ name: 'x_studio_company_id', ttype: 'many2one', relation: 'res.company' }
+		{ name: 'x_studio_company_id', ttype: 'many2one', relation: 'res.company' },
+		// Telegram writes on the admin key, so create_uid would be the admin.
+		// This keeps the real author, who must stay able to edit their own row.
+		{ name: 'x_studio_entered_by_id', ttype: 'many2one', relation: 'res.users' },
+		// Weighted split for partial-month stays (rare, opt-in). The flag gates it;
+		// mode is 'days' or 'percent'; values is JSON {"<uid>": number} holding only
+		// what the user typed. Absent uid = present all month. See $lib/balance.js.
+		{ name: 'x_studio_is_percentage_wise', ttype: 'boolean' },
+		{ name: 'x_studio_split_mode', ttype: 'char' },
+		{ name: 'x_studio_split_values', ttype: 'text' }
 	]) await ensureField(expenseModel, 'x_expense', f);
 
 	// Comment on an expense. type is 'text' | 'voice' | 'image'; att_id points at
@@ -196,6 +205,8 @@ async function main() {
 	const [usersModel] = await x('ir.model', 'search', [[['model', '=', 'res.users']]]);
 	await ensureField(usersModel, 'res.users', { name: 'x_studio_org_role', ttype: 'char' });
 	await ensureField(usersModel, 'res.users', { name: 'x_studio_org_status', ttype: 'char' });
+	// Telegram account link. Char, not integer: Telegram ids exceed 2^32.
+	await ensureField(usersModel, 'res.users', { name: 'x_studio_telegram_id', ttype: 'char' });
 
 	/* ---- access rights + tenant scoping (fine-grained authz is in /api) ----
 	   Strict company scope — no False branch, so a company-less orphan row can't

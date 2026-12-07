@@ -7,6 +7,7 @@
 	import { odooClient } from '$lib/odoo.js';
 	import { toast } from '$lib/toast.js';
 	import { fmt } from '$lib/money.js';
+	import { splitSharesRounded, parseSplit, daysInMonth, SPLIT_FIELDS } from '$lib/balance.js';
 	import Skeleton from '$lib/components/Skeleton.svelte';
 	import Avatar from '$lib/components/Avatar.svelte';
 	import KebabMenu from '$lib/components/KebabMenu.svelte';
@@ -43,6 +44,25 @@
 	let share = $derived(
 		expense && participantIds.length ? expense.x_studio_amount / participantIds.length : 0
 	);
+	// Weighted expenses give each person a different share, so show the real
+	// breakdown rather than one "each" figure that is true for nobody.
+	let weighted = $derived(!!expense?.x_studio_is_percentage_wise);
+	let shares = $derived(
+		expense ? splitSharesRounded(expense.x_studio_amount, participantIds, parseSplit(expense)) : new Map()
+	);
+	let stay = $derived.by(() => {
+		try {
+			return JSON.parse(expense?.x_studio_split_values || '{}') || {};
+		} catch {
+			return {};
+		}
+	});
+	let monthDays = $derived(daysInMonth(expense?.x_studio_date));
+	const stayLabel = (pid) => {
+		const v = stay[pid];
+		if (v == null || v === '') return 'all month';
+		return expense?.x_studio_split_mode === 'percent' ? `${v}%` : `${v} of ${monthDays} days`;
+	};
 	const mediaUrl = (attId) => `${base}/api/expenses/${id}/media/${attId}`;
 
 	async function loadMembers() {
@@ -58,7 +78,7 @@
 
 			const [ex] = await odooClient.searchRecords(
 				[['id', '=', id]],
-				['x_name', 'x_studio_amount', 'x_studio_category', 'x_studio_date', 'x_studio_payer_id', 'x_studio_participant_ids', 'create_uid'],
+				['x_name', 'x_studio_amount', 'x_studio_category', 'x_studio_date', 'x_studio_payer_id', 'x_studio_participant_ids', 'create_uid', ...SPLIT_FIELDS],
 				'expenses'
 			);
 			if (!ex) throw new Error('Expense not found');
@@ -256,12 +276,25 @@
 			{expense.x_studio_date}
 			{#if expense.x_studio_category}· <span class="chip chip--accent">{expense.x_studio_category}</span>{/if}
 		</div>
-		<div class="section-title">Split · {fmt(share)} each</div>
-		<div class="parts">
-			{#each participantIds as pid (pid)}
-				<span class="chip">{nameOf(pid)}</span>
-			{/each}
-		</div>
+		{#if weighted}
+			<div class="section-title">Split · by stay</div>
+			<div class="shares">
+				{#each participantIds as pid (pid)}
+					<div class="share-row">
+						<span class="share-name">{nameOf(pid)}</span>
+						<span class="share-stay">{stayLabel(pid)}</span>
+						<span class="share-amt">{fmt(shares.get(pid) || 0)}</span>
+					</div>
+				{/each}
+			</div>
+		{:else}
+			<div class="section-title">Split · {fmt(share)} each</div>
+			<div class="parts">
+				{#each participantIds as pid (pid)}
+					<span class="chip">{nameOf(pid)}</span>
+				{/each}
+			</div>
+		{/if}
 	</div>
 
 	{#if bills.length}
@@ -362,6 +395,11 @@
 	.eh-top h1 { font-size: var(--fs-xl); }
 	.eh-amount { font-family: var(--font-display); font-weight: 700; font-size: var(--fs-xl); font-variant-numeric: tabular-nums; }
 	.eh-meta { font-size: var(--fs-sm); color: var(--text-dim); margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+	.shares { display: flex; flex-direction: column; gap: var(--space-2); }
+	.share-row { display: flex; align-items: baseline; gap: var(--space-2); }
+	.share-name { flex: 1; font-size: var(--fs-sm); }
+	.share-stay { font-size: var(--fs-xs); color: var(--text-faint); }
+	.share-amt { min-width: 5.5rem; text-align: right; font-size: var(--fs-sm); color: var(--text-dim); }
 	.parts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 	.bills { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 	.bill-thumb { padding: 0; border: 0; background: none; cursor: pointer; }

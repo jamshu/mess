@@ -4,12 +4,54 @@
 	import { unsubscribePush } from '$lib/push.js';
 	import { toast } from '$lib/toast.js';
 	import ConfirmButton from '$lib/components/ConfirmButton.svelte';
-	import { TriangleAlert, Building2, Mail, Camera, Zap } from 'lucide-svelte';
+	import { TriangleAlert, Building2, Mail, Camera, Zap, Send } from 'lucide-svelte';
 
 	const SHORTCUTS = [
 		{ name: 'Add Expense', url: 'https://www.icloud.com/shortcuts/2580d550640c4f15a007cf62b5aabe07', note: 'Dictate an expense to Siri — it opens the app pre-filled, ready to save.' },
 		{ name: 'Show Balance', url: 'https://www.icloud.com/shortcuts/4c62db9f86e642319a7bd3c25cbe46f2', note: 'Opens the app to your balances at a glance.' }
 	];
+
+	// Telegram link. The browser is the only place we know who you are, so the
+	// link starts here: mint a one-time code and hand it to the bot via t.me.
+	let tg = $state({ loaded: false, linked: false, bot: '', url: '', code: '' });
+	let tgBusy = $state(false);
+
+	$effect(() => {
+		if (tg.loaded) return;
+		fetch(`${base}/api/telegram/link`)
+			.then((r) => r.json())
+			.then((d) => { tg = { ...tg, loaded: true, linked: !!d.linked, bot: d.bot || '' }; })
+			.catch(() => { tg = { ...tg, loaded: true }; });
+	});
+
+	async function linkTelegram() {
+		tgBusy = true;
+		try {
+			const res = await fetch(`${base}/api/telegram/link`, { method: 'POST' });
+			const d = await res.json();
+			if (!d.ok) throw new Error(d.error || 'Could not create a link');
+			tg = { ...tg, url: d.url, code: d.code };
+		} catch (e) {
+			toast.error(e.message);
+		} finally {
+			tgBusy = false;
+		}
+	}
+
+	async function unlinkTelegram() {
+		tgBusy = true;
+		try {
+			const res = await fetch(`${base}/api/telegram/link`, { method: 'DELETE' });
+			const d = await res.json();
+			if (!d.ok) throw new Error(d.error || 'Could not unlink');
+			tg = { ...tg, linked: false, url: '', code: '' };
+			toast.success('Telegram disconnected');
+		} catch (e) {
+			toast.error(e.message);
+		} finally {
+			tgBusy = false;
+		}
+	}
 
 	let password = $state('');
 	let busy = $state(false);
@@ -152,6 +194,40 @@
 		</a>
 		<p class="sc-note">{sc.note}</p>
 	{/each}
+</div>
+
+<div class="section-title"><Send size={15} /> Telegram bot</div>
+<div class="card sc-card">
+	{#if !tg.bot && tg.loaded}
+		<p class="sc-note" style="margin-bottom:0;">
+			No bot is configured for this deployment yet.
+		</p>
+	{:else if tg.linked}
+		<p class="muted" style="margin:0 0 12px;">
+			Connected. In Telegram use <strong>/a</strong> to add an expense,
+			<strong>/e</strong> to edit one and <strong>/b</strong> for balances.
+		</p>
+		<button class="btn btn--secondary sc-btn" onclick={unlinkTelegram} disabled={tgBusy}>
+			Disconnect Telegram
+		</button>
+	{:else if tg.url}
+		<p class="muted" style="margin:0 0 12px;">
+			Open this link in Telegram to finish. It works once and expires in 10 minutes.
+		</p>
+		<a class="btn btn--secondary sc-btn" href={tg.url} target="_blank" rel="noopener">
+			<Send size={14} /> Open @{tg.bot}
+		</a>
+		<p class="sc-note">
+			Or message the bot <code>/start {tg.code}</code> yourself.
+		</p>
+	{:else}
+		<p class="muted" style="margin:0 0 12px;">
+			Add expenses from chat: <strong>/a tea 250</strong> — it asks who paid and how to split.
+		</p>
+		<button class="btn btn--secondary sc-btn" onclick={linkTelegram} disabled={tgBusy || !tg.loaded}>
+			<Send size={14} /> {tgBusy ? 'Creating…' : 'Link Telegram'}
+		</button>
+	{/if}
 </div>
 
 <div class="section-title"><TriangleAlert size={15} /> Danger zone</div>

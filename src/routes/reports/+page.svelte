@@ -4,7 +4,7 @@
 	import { user } from '$lib/auth.js';
 	import { odooClient } from '$lib/odoo.js';
 	import { fmt } from '$lib/money.js';
-	import { computeBalances, money } from '$lib/balance.js';
+	import { computeBalances, money, splitShares, parseSplit, expenseSplitInput, SPLIT_FIELDS } from '$lib/balance.js';
 	import { thisMonth, expenseDomain, workbook, sheet, downloadExcel } from '$lib/report.js';
 	import { matchesExpense } from '$lib/search.js';
 	import Skeleton from '$lib/components/Skeleton.svelte';
@@ -37,7 +37,7 @@
 			const [ex, st, usersRes] = await Promise.all([
 				odooClient.searchRecords(
 					expenseDomain(month, includedMe, $user?.uid),
-					['x_name', 'x_studio_amount', 'x_studio_category', 'x_studio_date', 'x_studio_payer_id', 'x_studio_participant_ids'],
+					['x_name', 'x_studio_amount', 'x_studio_category', 'x_studio_date', 'x_studio_payer_id', 'x_studio_participant_ids', ...SPLIT_FIELDS],
 					'expenses',
 					{ order: 'x_studio_date desc, id desc' }
 				),
@@ -82,7 +82,8 @@
 		const rows = shown.map((ex) => {
 			const amt = Number(ex.x_studio_amount) || 0;
 			const parts = ex.x_studio_participant_ids || [];
-			const mine = $user && parts.includes($user.uid) && parts.length ? amt / parts.length : 0;
+			// weighted when the expense opts in, equal otherwise
+			const mine = $user ? splitShares(amt, parts, parseSplit(ex)).get($user.uid) || 0 : 0;
 			total += amt;
 			myShare += mine;
 			if ($user && ex.x_studio_payer_id?.[0] === $user.uid) myPaid += amt;
@@ -106,7 +107,7 @@
 			.sort((a, b) => b.amount - a.amount);
 
 		const bal = computeBalances(
-			shown.map((e) => ({ amount: e.x_studio_amount, payerId: e.x_studio_payer_id?.[0] || null, participantIds: e.x_studio_participant_ids || [] })),
+			shown.map(expenseSplitInput),
 			settlements.map((s) => ({ fromId: s.x_studio_from_id?.[0] || null, toId: s.x_studio_to_id?.[0] || null, amount: s.x_studio_amount })),
 			[...names.keys()]
 		);

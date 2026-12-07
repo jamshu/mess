@@ -14,7 +14,7 @@ import { assertConfigured, sessionCallKw, adminExecute } from '$lib/server/odoo.
 import { requireApprovedUser } from '$lib/server/auth.js';
 import { clearSessionCookie, refreshSessionCookie } from '$lib/server/session.js';
 import { background } from '$lib/server/push.js';
-import { computeBalances, money } from '$lib/balance.js';
+import { computeBalances, money, expenseSplitInput, SPLIT_FIELDS } from '$lib/balance.js';
 import { nextMonthStart } from '$lib/report.js';
 import { reportCacheKey } from '$lib/server/reportCache.js';
 
@@ -57,15 +57,11 @@ export async function GET({ params, url, cookies, platform }) {
 		};
 
 		const [exRows, stRows] = await Promise.all([
-			call('x_expense', dateDom, ['x_studio_amount', 'x_studio_category', 'x_studio_payer_id', 'x_studio_participant_ids']),
+			call('x_expense', dateDom, ['x_studio_amount', 'x_studio_category', 'x_studio_payer_id', 'x_studio_participant_ids', 'x_studio_date', ...SPLIT_FIELDS]),
 			call('x_settlement', dateDom, ['x_studio_from_id', 'x_studio_to_id', 'x_studio_amount'])
 		]);
 
-		const expenses = exRows.map((e) => ({
-			amount: e.x_studio_amount,
-			payerId: e.x_studio_payer_id?.[0] || null,
-			participantIds: e.x_studio_participant_ids || []
-		}));
+		const expenses = exRows.map(expenseSplitInput);
 		const settlements = stRows.map((s) => ({
 			fromId: s.x_studio_from_id?.[0] || null,
 			toId: s.x_studio_to_id?.[0] || null,

@@ -5,11 +5,13 @@
 // check on update/delete. Comments (voice/image) go through the dedicated
 // /api/expenses/[id]/comments endpoints, not this generic proxy.
 import { json } from '@sveltejs/kit';
-import { assertConfigured, sessionCallKw, adminExecute } from '$lib/server/odoo.js';
+import { assertConfigured, sessionCallKw } from '$lib/server/odoo.js';
 import { requireApprovedUser } from '$lib/server/auth.js';
 import { clearSessionCookie, refreshSessionCookie } from '$lib/server/session.js';
-import { sendToUser, background } from '$lib/server/push.js';
+import { createExpense, updateExpense } from '$lib/server/expenseWrite.js';
+import { background } from '$lib/server/push.js';
 import { purgeReportCache } from '$lib/server/reportCache.js';
+import { canEditExpense, OWNER_FIELDS } from '$lib/server/expenseOwner.js';
 
 export const prerender = false;
 
@@ -40,29 +42,46 @@ export async function POST({ request, cookies, platform }) {
 			refreshSessionCookie(cookies, sessionId, sid);
 			return result;
 		};
+		// expenseWrite wants a (model, method, …) signature; every write here is on MODEL.
+		const execute = (_model, method, args, kwargs) => call(method, args, kwargs);
 
-		// only the creator may mutate/remove their own row
+		// Only the owner may mutate/remove a row. For expenses that means creator,
+		// enterer or payer — a Telegram-added expense has create_uid = admin, so a
+		// create_uid-only test would lock the real author out of their own row.
 		const assertOwner = async (id, msg) => {
+			if (modelKey === 'expenses') {
+				const [rec] = await call('read', [[Number(id)]], { fields: OWNER_FIELDS });
+				if (canEditExpense(rec, uid)) return rec;
+				const e = new Error(msg);
+				e.status = 403;
+				throw e;
+			}
 			const [rec] = await call('read', [[Number(id)]], { fields: ['create_uid'] });
 			if (rec?.create_uid?.[0] !== uid) {
 				const e = new Error(msg);
 				e.status = 403;
 				throw e;
 			}
+			return rec;
 		};
 
 		switch (action) {
 			case 'create': {
+				if (modelKey === 'expenses') {
+					const id = await createExpense({
+						execute,
+						values: data,
+						uid,
+						companyId,
+						platform
+					});
+					return json({ success: true, id });
+				}
 				const values = { ...data };
 				if (companyId && !values.x_studio_company_id) values.x_studio_company_id = companyId;
 				const id = await call('create', [values]);
-				// notify participants of a new expense — best-effort, never fail the write
-				if (modelKey === 'expenses') {
-					background(platform, notifyNewExpense(uid, id, values));
-				}
-				// A new expense/settlement changes the report — drop its month + all-time
-				// cached summaries so the /reports view reflects it immediately.
-				if (modelKey === 'expenses' || modelKey === 'settlements') {
+				// A settlement moves money too, so it invalidates the same summaries.
+				if (modelKey === 'settlements') {
 					const month = String(values.x_studio_date || '').slice(0, 7);
 					background(platform, purgeReportCache(platform, companyId, uid, [month]));
 				}
@@ -87,7 +106,21 @@ export async function POST({ request, cookies, platform }) {
 
 			case 'update': {
 				const { id, values } = data;
-				await assertOwner(id, 'Not yours to edit');
+				const prev = await assertOwner(id, 'Not yours to edit');
+				if (modelKey === 'expenses') {
+					return json({
+						success: true,
+						result: await updateExpense({
+							execute,
+							id,
+							values,
+							uid,
+							companyId,
+							platform,
+							prevDate: prev?.x_studio_date
+						})
+					});
+				}
 				return json({ success: true, result: await call('write', [[Number(id)], values]) });
 			}
 
@@ -109,23 +142,4 @@ export async function POST({ request, cookies, platform }) {
 			{ status }
 		);
 	}
-}
-
-// Push each participant (except the creator) when an expense is added.
-async function notifyNewExpense(creatorUid, expenseId, values) {
-	// x_studio_participant_ids arrives as [[6, 0, [ids]]]
-	const parts = Array.isArray(values.x_studio_participant_ids?.[0])
-		? values.x_studio_participant_ids[0][2] || []
-		: [];
-	const targets = parts.filter((u) => u !== creatorUid);
-	if (!targets.length) return;
-	const [creator] = await adminExecute('res.users', 'read', [[creatorUid]], { fields: ['name'] });
-	const n = parts.length || 1;
-	const share = (Number(values.x_studio_amount) || 0) / n;
-	const payload = {
-		title: `${creator?.name || 'Someone'} added "${values.x_name}"`,
-		body: `Your share: ${share.toFixed(2)}`,
-		url: `/expense/${expenseId}`
-	};
-	await Promise.allSettled(targets.map((u) => sendToUser(u, payload)));
 }

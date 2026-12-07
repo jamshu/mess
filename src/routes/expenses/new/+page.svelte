@@ -10,9 +10,9 @@
 	import Skeleton from '$lib/components/Skeleton.svelte';
 	import { resizeImage } from '$lib/media.js';
 	import { ArrowLeft, Users, Check, Paperclip, X } from 'lucide-svelte';
+	import { CATEGORIES, today, parseAmount, matchCategory, cleanDesc, wantsOwnSplit } from '$lib/parse.js';
+	import { splitShares, splitSharesRounded, daysInMonth, SPLIT_FIELDS } from '$lib/balance.js';
 
-	const CATEGORIES = ['Food', 'Groceries', 'Rent', 'Utilities', 'Water', 'Transport', 'Gas', 'Electricity', 'Internet', 'Other'];
-	const today = () => new Date().toISOString().slice(0, 10);
 
 	let members = $state([]); // [{id,name}] incl. self
 	let groups = $state([]);
@@ -22,6 +22,17 @@
 	let f = $state(newForm());
 	let billFile = $state(null);
 
+	// Stored weights come back as a JSON string keyed by uid. Unreadable JSON
+	// just means "no overrides" — never a broken form.
+	function parseStay(raw) {
+		try {
+			const o = JSON.parse(raw || '{}');
+			return o && typeof o === 'object' ? o : {};
+		} catch {
+			return {};
+		}
+	}
+
 	function newForm() {
 		return {
 			desc: '',
@@ -30,7 +41,13 @@
 			date: today(),
 			payerId: null,
 			people: new Set(),
-			groupIds: new Set()
+			groupIds: new Set(),
+			// Weighted split, for the rare month where someone was only here part
+			// of the time. Off by default; `stay` holds whatever the user typed,
+			// keyed by uid, and a missing/blank entry means "here all month".
+			weighted: false,
+			splitMode: 'days',
+			stay: {}
 		};
 	}
 
@@ -44,6 +61,28 @@
 		return [...set];
 	});
 	let nameOf = $derived((id) => members.find((m) => m.id === id)?.name || `#${id}`);
+
+	// Days in the month the expense is dated — the denominator for "15 days".
+	let monthDays = $derived(daysInMonth(f.date || today()));
+	let fullStay = $derived(f.splitMode === 'percent' ? 100 : monthDays);
+
+	// uid -> weight, mirroring parseSplit() but reading the live form.
+	let weights = $derived.by(() => {
+		if (!f.weighted) return null;
+		const w = new Map();
+		for (const id of participantIds) {
+			const raw = f.stay[id];
+			const n = Number(raw);
+			const usable = raw !== '' && raw != null && Number.isFinite(n) && n >= 0;
+			w.set(id, usable ? Math.min(n, fullStay) / fullStay : 1);
+		}
+		return w;
+	});
+
+	// Rounded so the preview the user is checking actually adds up to the total.
+	let preview = $derived(
+		splitSharesRounded(Number(f.amount) || 0, participantIds, weights)
+	);
 
 	onMount(async () => {
 		try {
@@ -59,7 +98,7 @@
 			if (editId) {
 				const [ex] = await odooClient.searchRecords(
 					[['id', '=', editId]],
-					['x_name', 'x_studio_amount', 'x_studio_category', 'x_studio_date', 'x_studio_payer_id', 'x_studio_participant_ids'],
+					['x_name', 'x_studio_amount', 'x_studio_category', 'x_studio_date', 'x_studio_payer_id', 'x_studio_participant_ids', ...SPLIT_FIELDS],
 					'expenses'
 				);
 				if (!ex) throw new Error('Expense not found');
@@ -72,7 +111,10 @@
 					date: ex.x_studio_date || today(),
 					payerId: ex.x_studio_payer_id?.[0] ?? null,
 					people: new Set(ex.x_studio_participant_ids || []),
-					groupIds: new Set()
+					groupIds: new Set(),
+					weighted: !!ex.x_studio_is_percentage_wise,
+					splitMode: ex.x_studio_split_mode === 'percent' ? 'percent' : 'days',
+					stay: parseStay(ex.x_studio_split_values)
 				};
 			} else {
 				editingId = null;
@@ -100,7 +142,7 @@
 			f.category = matchCategory(q);
 			f.desc = cleanDesc(q);
 			// "split on me" / "own" / "myself" → personal expense, only me
-			if (/\b(own|myself|just me|only me|on me|for me|personal)\b/i.test(q)) {
+			if (wantsOwnSplit(q)) {
 				f.people = new Set($user ? [$user.uid] : []);
 				f.groupIds = new Set();
 			}
@@ -113,54 +155,24 @@
 		if (sp.get('go') === '1') queueMicrotask(() => save(new Event('submit')));
 	}
 
-	// Amount from digits ("10", "10.5") or a spoken number word ("ten"). Siri often
-	// transcribes small numbers as words, so both must work.
-	const NUM_WORDS = {
-		zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
-		nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
-		sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30,
-		forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100,
-		thousand: 1000
-	};
-	function parseAmount(q) {
-		const digits = q.match(/\d+(?:\.\d+)?/);
-		if (digits) return Number(digits[0]);
-		// sum simple word sequences: "twenty five" → 25, "two hundred" → 200
-		const words = q.toLowerCase().match(/[a-z]+/g) || [];
-		let total = 0, cur = 0, hit = false;
-		for (const w of words) {
-			if (!(w in NUM_WORDS)) continue;
-			hit = true;
-			const n = NUM_WORDS[w];
-			if (n === 100) cur = (cur || 1) * 100;
-			else if (n === 1000) { total += (cur || 1) * 1000; cur = 0; }
-			else cur += n;
-		}
-		return hit ? total + cur : null;
-	}
-
-	function matchCategory(text) {
-		const t = String(text).toLowerCase();
-		return CATEGORIES.find((c) => t.includes(c.toLowerCase().replace(/(ies|s)$/, ''))) || '';
-	}
-
-	// Phrase → readable description: drop the amount and connector words.
-	function cleanDesc(q) {
-		const numWords = Object.keys(NUM_WORDS).join('|');
-		return q
-			.replace(/\d+(?:\.\d+)?/g, '')
-			.replace(new RegExp(`\\b(${numWords})\\b`, 'gi'), '')
-			.replace(/\b(for|of|the|a|an|add|expense|spent|paid|rs|dollars?|rupees?|own|myself|me|only|just|personal|split|divide|on)\b/gi, '')
-			.replace(/\s+/g, ' ')
-			.trim();
-	}
-
 	function autofocus(node) { node.focus(); }
 
 	function togglePerson(id) {
 		const s = new Set(f.people);
 		s.has(id) ? s.delete(id) : s.add(id);
 		f.people = s;
+	}
+
+	function setStay(id, value) {
+		f.stay = { ...f.stay, [id]: value }; // reassign: runes don't track mutation
+	}
+
+	// Switching days <-> percent would silently reinterpret every number typed
+	// (15 days vs 15%), so start clean rather than convert behind their back.
+	function setSplitMode(mode) {
+		if (f.splitMode === mode) return;
+		f.splitMode = mode;
+		f.stay = {};
 	}
 
 	function toggleGroup(id) {
@@ -181,6 +193,20 @@
 		else t.form.requestSubmit(); // last field → submit
 	}
 
+	// Drop blanks and full-month entries so the stored JSON stays small and an
+	// expense that is weighted "on paper" but equal in fact reads as equal.
+	function stayPayload() {
+		const out = {};
+		for (const id of participantIds) {
+			const raw = f.stay[id];
+			const n = Number(raw);
+			if (raw === '' || raw == null || !Number.isFinite(n) || n < 0) continue;
+			if (n >= fullStay) continue;
+			out[id] = n;
+		}
+		return out;
+	}
+
 	async function save(e) {
 		e.preventDefault();
 		const amount = Number(f.amount);
@@ -195,7 +221,12 @@
 			x_studio_category: f.category.trim() || false,
 			x_studio_date: f.date || today(),
 			x_studio_payer_id: Number(f.payerId),
-			x_studio_participant_ids: [[6, 0, participantIds]]
+			x_studio_participant_ids: [[6, 0, participantIds]],
+			x_studio_is_percentage_wise: f.weighted,
+			x_studio_split_mode: f.weighted ? f.splitMode : false,
+			// Only the people who actually differ; everyone else defaults to a
+			// full month on read. The server re-validates this (expenseWrite.js).
+			x_studio_split_values: f.weighted ? JSON.stringify(stayPayload()) : false
 		};
 		try {
 			let id = editingId;
@@ -311,12 +342,65 @@
 			</div>
 		{/if}
 
+		{#if participantIds.length > 1}
+			<div class="label">Stay</div>
+			<div class="picker">
+				<button type="button" class="chip {f.weighted ? '' : 'chip--accent'}" onclick={() => (f.weighted = false)}>
+					{#if !f.weighted}<Check size={13} />{/if} Everyone, all month
+				</button>
+				<button type="button" class="chip {f.weighted ? 'chip--accent' : ''}" onclick={() => (f.weighted = true)}>
+					{#if f.weighted}<Check size={13} />{/if} Someone stayed part of it
+				</button>
+			</div>
+		{/if}
+
+		{#if f.weighted && participantIds.length > 1}
+			<div class="label">Count by</div>
+			<div class="picker">
+				<button type="button" class="chip {f.splitMode === 'days' ? 'chip--accent' : ''}" onclick={() => setSplitMode('days')}>
+					Days
+				</button>
+				<button type="button" class="chip {f.splitMode === 'percent' ? 'chip--accent' : ''}" onclick={() => setSplitMode('percent')}>
+					Percent
+				</button>
+			</div>
+
+			<div class="stays">
+				{#each participantIds as pid (pid)}
+					{@const w = weights?.get(pid) ?? 1}
+					<div class="stay-row">
+						<span class="stay-name">{nameOf(pid)}</span>
+						<input
+							class="input stay-input"
+							type="number"
+							min="0"
+							max={fullStay}
+							step={f.splitMode === 'percent' ? 1 : 1}
+							inputmode="numeric"
+							placeholder={String(fullStay)}
+							value={f.stay[pid] ?? ''}
+							oninput={(e) => setStay(pid, e.currentTarget.value)}
+						/>
+						<span class="stay-unit">{f.splitMode === 'percent' ? '%' : `of ${monthDays}`}</span>
+						<span class="stay-share">{fmt(preview.get(pid) || 0)}</span>
+					</div>
+				{/each}
+			</div>
+			<p class="stay-hint">
+				Leave blank for the whole month. A shorter stay pays less and the rest is shared by everyone else.
+			</p>
+		{/if}
+
 		<div class="split-note">
-			{#if participantIds.length}
+			{#if !participantIds.length}
+				Pick at least one person or a group.
+			{:else if f.weighted && participantIds.length > 1}
+				Splits <strong>{fmt(Number(f.amount) || 0)}</strong> across
+				<strong>{participantIds.length}</strong>:
+				{participantIds.map((id) => `${nameOf(id)} ${fmt(preview.get(id) || 0)}`).join(' · ')}
+			{:else}
 				Splits {fmt(Number(f.amount) / participantIds.length || 0)} each across
 				<strong>{participantIds.length}</strong>: {participantIds.map(nameOf).join(', ')}
-			{:else}
-				Pick at least one person or a group.
 			{/if}
 		</div>
 
@@ -354,6 +438,18 @@
 	.opt { font-weight: 400; color: var(--text-dim); text-transform: none; letter-spacing: 0; }
 	.picker { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 	.picker .chip { cursor: pointer; }
+	.stays { display: flex; flex-direction: column; gap: var(--space-2); }
+	.stay-row { display: flex; align-items: center; gap: var(--space-2); }
+	.stay-name { flex: 1; font-size: var(--fs-sm); }
+	.stay-input { width: 5.5rem; flex: none; }
+	.stay-unit { width: 4.5rem; font-size: var(--fs-xs); color: var(--text-faint); }
+	.stay-share { min-width: 5.5rem; text-align: right; font-size: var(--fs-sm); color: var(--text-dim); }
+	.stay-hint {
+		margin: var(--space-2) 0 0;
+		font-size: var(--fs-xs);
+		color: var(--text-faint);
+		line-height: 1.5;
+	}
 	.split-note {
 		margin-top: var(--space-3);
 		font-size: var(--fs-xs);
