@@ -29,7 +29,7 @@ import {
 } from './telegram.js';
 import { parseAmountAndDesc, matchCategory, today } from '$lib/parse.js';
 import { thisMonth, expenseDomain } from '$lib/report.js';
-import { fmt } from '$lib/money.js';
+import { fmt, CURRENCY } from '$lib/money.js';
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -432,16 +432,16 @@ async function showList(chatId, user) {
 	const total = rows.reduce((t, r) => t + (Number(r.x_studio_amount) || 0), 0);
 
 	const shown = rows.slice(0, LIST_LIMIT);
-	const amounts = shown.map((r) => fmt(r.x_studio_amount));
+	// Currency once in the footer, not on every row.
+	const amounts = shown.map((r) => fmt(r.x_studio_amount).replace(CURRENCY, ''));
 	const width = Math.max(...amounts.map((a) => a.length));
 
 	const lines = shown.map((r, i) => {
-		const day = String(r.x_studio_date || '').slice(8, 10);
 		const who = r.x_studio_payer_id?.[0] === user.uid
 			? 'you'
 			: (r.x_studio_payer_id?.[1] || '?').split(' ')[0];
 		const what = (r.x_name || 'untitled').slice(0, 20);
-		return `${day} ${amounts[i].padStart(width)}  ${what} - ${who}`;
+		return `${amounts[i].padStart(width)}  ${what} - ${who}`;
 	});
 
 	const omitted = rows.length - shown.length;
