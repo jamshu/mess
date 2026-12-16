@@ -1,0 +1,115 @@
+# Session handoff for the next LLM working on this repo.
+# Read this first, then the files it points at. Last updated: 2026-12-16.
+
+project:
+  name: messApp ("mess")
+  purpose: >
+    Shared-expense tracker for a flat/mess. Members log expenses, split them
+    equally or weighted, see who owes whom, and record cash settlements.
+    Multi-tenant: each organization is an Odoo company.
+  live_url: https://mess.deedapp.net
+  repo: https://github.com/jamshu/mess (branch main, push directly)
+  owner_git_user: jamshu
+
+stack:
+  frontend: SvelteKit 2 + Svelte 5 runes ($state, $derived), plain JS (no TS), lucide-svelte icons
+  hosting: Cloudflare Workers via @sveltejs/adapter-cloudflare (wrangler.toml)
+  backend: Odoo (JSON-RPC). All data lives in Odoo custom models; no other DB.
+  kv: TG_KV (Cloudflare KV) — only disposable Telegram state (drafts, update dedupe, link codes)
+  push: Web Push with VAPID (WebCrypto, Workers-compatible)
+  bot: Telegram bot @FlatMessBot, webhook at /api/telegram
+
+commands:
+  dev: npm run dev
+  deploy: npm run deploy          # vite build && wrangler deploy (production)
+  logs: npm run cf:tail
+  checks:                          # plain-node assert self-checks, no test framework
+    - npm run check:balance        # src/lib/balance-check.js
+    - npm run check:parse          # src/lib/parse-check.js
+    - npm run check:report         # src/lib/report-check.js
+  typecheck: npx svelte-check --threshold error   # 2 known pre-existing errors in src/lib/odoo.js:34, ignore
+  setup: [npm run setup:odoo, npm run setup:telegram]   # provisioning scripts in scripts/
+
+secrets_and_config:
+  note: Never commit or echo values. .env holds local values; production uses `wrangler secret put`.
+  secrets: [ODOO_URL, ODOO_DB, ODOO_USERNAME, ODOO_API_KEY, ODOO_MODEL, TELEGRAM_BOT_TOKEN,
+            TELEGRAM_WEBHOOK_SECRET, VAPID_PRIVATE_KEY, VAPID_SUBJECT, PUBLIC_VAPID_PUBLIC_KEY]
+  wrangler_vars: [PUBLIC_APP_URL, PUBLIC_TELEGRAM_BOT_USERNAME]
+  local_only: TELEGRAM_DRY_RUN=1 logs Bot API calls instead of sending
+
+odoo_models:
+  x_expense: [x_name, x_studio_amount, x_studio_date, x_studio_category, x_studio_payer_id,
+              x_studio_participant_ids, x_studio_entered_by_id, x_studio_company_id,
+              x_studio_is_percentage_wise, x_studio_split_mode, x_studio_split_values]
+  x_settlement: [x_studio_from_id, x_studio_to_id, x_studio_amount, x_studio_date, x_studio_company_id]
+  x_expense_group: [x_name, x_studio_member_ids, x_studio_is_default, x_studio_company_id]
+  x_expense_comment: comments + attachments on an expense
+  x_push_subscription: Web Push endpoints per user
+  res.users extras: [x_studio_org_status (approved gate), x_studio_org_role, x_studio_telegram_id]
+
+architecture:
+  auth: >
+    Odoo session cookie + app_ctx cookie (src/lib/server/auth.js, session.js).
+    requireApprovedUser() gates API routes; company = ctx.allowed_company_ids[0].
+  data_access:
+    web: Browser -> /api/odoo proxy (src/routes/api/odoo/+server.js) running AS THE USER;
+         proxy hard-scopes search to the company and checks ownership on update/delete.
+         Client wrapper: src/lib/odoo.js (odooClient.createRecord/searchRecords/...).
+    bot: Telegram uses adminExecute (admin API key). Record rules do NOT apply, so every
+         domain must carry x_studio_company_id explicitly and button ids are re-validated.
+  ownership: src/lib/server/expenseOwner.js — creator, entered_by or payer may edit an expense.
+             Settlements: only create_uid may edit/delete.
+  balance_math: >
+    src/lib/balance.js is pure (no I/O), shared by server and pages.
+    net = paid - share + sent - received; net > 0 means the group owes you.
+    settleTransfers(rows) -> minimal greedy debtor->creditor transfers in whole cents.
+  balances_service: src/lib/server/balances.js companyBalances() — single source for dashboard
+                    (/api/dashboard) and Telegram /b and /s, so numbers never disagree.
+  reports: src/lib/report.js (expenseDomain month boundaries), /api/reports/monthly with edge
+           cache; writes purge it via src/lib/server/reportCache.js.
+  phrase_parsing: src/lib/parse.js parseAmountAndDesc — word-order-free "tea 250"/"250 tea";
+                  shared by the Siri Shortcut deep link (/expenses/new?q=) and the bot.
+  money_format: src/lib/money.js fmt() with hard-coded CURRENCY = 'SAR '.
+
+routes:
+  pages: ["/ dashboard", "/expenses list + /expenses/new", "/expense/[id] detail (SPA-only, not prerendered)",
+          "/settle", "/reports", "/groups", "/account (Telegram link)", "/admin", "/login", "/signup"]
+  wrangler_gotcha: >
+    run_worker_first = ["/api/*", "/_app/env.js"] and not_found_handling = SPA are
+    load-bearing. Any new server endpoint MUST live under /api/ or the Worker never sees it.
+
+telegram_bot:
+  files: [src/lib/server/tgFlows.js (conversation), telegram.js (Bot API client),
+          tgState.js (KV drafts/dedupe), tgUser.js (telegram id <-> res.users)]
+  commands:
+    /a: "add expense. Sender is the payer by default; '@name' anywhere overrides
+         (matches member first name, full name without spaces, or login). Then 'Split how?' buttons."
+    /l: this month's expenses, rows show amount, description, payer (no date/currency); total in footer
+    /e: edit one of your 5 most recent expenses
+    /s: per-person paid/share/net for this month (/s all = all time)
+    /b: running balances; the summary line for the caller is in Malayalam
+    /unlink: drop the Telegram link
+  design_rules:
+    - every step edits the same message (showStep) instead of posting new ones
+    - force_reply prompts because bot privacy mode is on in groups
+    - callback_data is untrusted; ids checked against draft.offered
+    - webhook always returns 200 (Telegram retries otherwise); update_id dedupe in KV
+
+recent_work (2026-12):
+  - 9e1ebb7 Telegram /a: payer defaults to sender, @name override, falls back to payer buttons on no/ambiguous match
+  - f639d03 Telegram /b: Malayalam owe/owed/settled summary line
+  - 5d83af4 /settle: one-tap "Settle month" — previews settleTransfers() from /api/dashboard
+            running balances, confirm creates x_settlement rows dated today
+  - c46f93b Telegram /l: dropped day and SAR from rows
+
+open_ideas_not_done:
+  - /b per-person lines and web dashboard "You owe" text are still English (only the /b summary line is Malayalam)
+  - "Settle month" settles the RUNNING balance, not month-only nets; was a deliberate choice
+  - currency is a single hard-coded constant; per-company currency would go in money.js
+
+working_conventions:
+  - user prefers terse replies and minimal diffs; reuse existing helpers before adding new ones
+  - code comments explain WHY (often security/ops reasons); match that density
+  - non-trivial logic gets assert lines in the matching *-check.js file
+  - user usually asks to "deploy, commit and push" as a separate step; don't do it unprompted
+  - commit messages end with a Co-Authored-By line for the assistant
