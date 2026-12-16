@@ -1,6 +1,6 @@
 // Self-check for balance.js. Run: npm run check:balance
 import {
-	computeBalances, splitShares, splitSharesRounded, parseSplit, daysInMonth
+	computeBalances, splitShares, splitSharesRounded, parseSplit, daysInMonth, settleTransfers
 } from './balance.js';
 
 const approx = (a, b, msg) => {
@@ -114,5 +114,16 @@ eqNum(parseSplit(row({}, { x_studio_split_values: '{oops' })), null, 'bad JSON =
 // 100 / 3 is 33.333...; the displayed figures must still total 100.00.
 const disp = splitSharesRounded(100, [1, 2, 3]);
 approx([...disp.values()].reduce((t, v) => t + v, 0), 100, 'rounded shares sum to the total');
+
+/* ------------------------- settle everyone in one go ---------------------- */
+const tx = settleTransfers([{ id: 1, net: 60 }, { id: 2, net: -30 }, { id: 3, net: -30 }]);
+eqNum(tx.length, 2, 'two transfers settle A+60 / B-30 / C-30');
+eqNum(tx.every((t) => t.toId === 1 && t.amount === 30), true, 'B and C each pay A 30');
+// Feed the transfers back: everyone lands on zero.
+const mixed = [{ amount: 100, payerId: 1, participantIds: [1, 2, 3] }, { amount: 45.5, payerId: 2, participantIds: [2, 3, 4] }];
+const before = computeBalances(mixed, [], [1, 2, 3, 4]);
+const after = computeBalances(mixed, settleTransfers([...before].map(([id, r]) => ({ id, net: r.net }))), [1, 2, 3, 4]);
+for (const [id, r] of after) if (Math.abs(r.net) > 0.01) throw new Error(`FAIL settle leaves ${id} at ${r.net}`);
+eqNum(settleTransfers([{ id: 1, net: 0 }, { id: 2, net: 0.001 }]).length, 0, 'nothing to settle = no transfers');
 
 console.log('balance-check: weighted-split self-checks passed');

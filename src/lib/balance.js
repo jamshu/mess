@@ -178,3 +178,27 @@ export function computeBalances(expenses, settlements, userIds = []) {
 
 /** Round to 2dp for display without accumulating float noise. */
 export const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+/**
+ * Who pays whom to bring every net to zero. Greedy: biggest debtor pays biggest
+ * creditor, whichever hits zero drops out — at most n-1 transfers. Works in
+ * whole cents so float noise can't leave a 0.004 stub or a phantom transfer.
+ * @param {{id:number, net:number}[]} rows
+ * @returns {{fromId:number, toId:number, amount:number}[]}
+ */
+export function settleTransfers(rows) {
+	const cents = (rows || []).map((r) => ({ id: r.id, c: Math.round((Number(r.net) || 0) * 100) }));
+	const debtors = cents.filter((r) => r.c < 0).map((r) => ({ id: r.id, c: -r.c })).sort((a, b) => b.c - a.c);
+	const creditors = cents.filter((r) => r.c > 0).sort((a, b) => b.c - a.c);
+	const out = [];
+	let d = 0, k = 0;
+	while (d < debtors.length && k < creditors.length) {
+		const c = Math.min(debtors[d].c, creditors[k].c);
+		out.push({ fromId: debtors[d].id, toId: creditors[k].id, amount: c / 100 });
+		debtors[d].c -= c;
+		creditors[k].c -= c;
+		if (!debtors[d].c) d++;
+		if (!creditors[k].c) k++;
+	}
+	return out;
+}
