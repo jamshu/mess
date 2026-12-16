@@ -87,7 +87,7 @@ telegram_bot:
     /l: this month's expenses, rows show amount, description, payer (no date/currency); total in footer
     /e: edit one of your 5 most recent expenses
     /s: per-person paid/share/net for this month (/s all = all time)
-    /b: running balances; the summary line for the caller is in Malayalam
+    /b: running balances; per-person verbs and the caller's summary line are in Malayalam
     /unlink: drop the Telegram link
   design_rules:
     - every step edits the same message (showStep) instead of posting new ones
@@ -103,7 +103,7 @@ recent_work (2026-12):
   - c46f93b Telegram /l: dropped day and SAR from rows
 
 open_ideas_not_done:
-  - /b per-person lines and web dashboard "You owe" text are still English (only the /b summary line is Malayalam)
+  - web dashboard "You owe" text is still English (Telegram /b is fully Malayalam)
   - "Settle month" settles the RUNNING balance, not month-only nets; was a deliberate choice
   - currency is a single hard-coded constant; per-company currency would go in money.js
 

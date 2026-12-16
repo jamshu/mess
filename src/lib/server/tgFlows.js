@@ -536,9 +536,10 @@ async function showBalance(chatId, user) {
 	const lines = rows
 		.filter((r) => Math.abs(r.net) >= 0.01 || r.isMe)
 		.map((r) => {
-			const verb = r.net > 0.005 ? 'is owed' : r.net < -0.005 ? 'owes' : 'settled up';
+			// Malayalam puts the verb last: "<name> <amount> കിട്ടാനുണ്ട്".
+			const verb = r.net > 0.005 ? 'കിട്ടാനുണ്ട്' : r.net < -0.005 ? 'കൊടുക്കാനുണ്ട്' : 'കണക്ക് തീർന്നു';
 			const val = Math.abs(r.net) < 0.005 ? '' : ' ' + fmt(Math.abs(r.net));
-			return `${r.isMe ? '>' : ' '} ${r.name} ${verb}${val}`;
+			return `${r.isMe ? '>' : ' '} ${r.name}${val} ${verb}`;
 		});
 
 	const me = rows.find((r) => r.isMe);
